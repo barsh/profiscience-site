@@ -16,6 +16,11 @@ import {
   PIPEDRIVE_DOMAIN,
   isConfigured,
 } from "../js/supabase-config.js";
+import {
+  chatCountText,
+  conversationVisible,
+  hideButtonLabel,
+} from "./chat-list.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -698,22 +703,9 @@ function boot() {
     const period = $("chatPeriod").value;
     const lead = $("chatFilterLead").value;
     const matched = state.chatSearchIds; // null = no active search
+    const now = Date.now();
 
-    let cutoff = null;
-    if (period !== "__all") {
-      cutoff = Date.now() - Number(period) * 86400000;
-    }
-
-    return state.chats.filter((c) => {
-      if (cutoff && new Date(c.last_at).getTime() < cutoff) return false;
-      if (lead === "lead" && !c.captured_lead) return false;
-      if (lead === "nolead" && c.captured_lead) return false;
-      if (lead === "support" && !c.routed_support) return false;
-      if (lead === "bot" && !c.suspected_bot) return false;
-      if (lead === "capped" && !c.hit_turn_cap) return false;
-      if (matched && !matched.has(c.session_id)) return false;
-      return true;
-    });
+    return state.chats.filter((c) => conversationVisible(c, { period, lead, matched, now }));
   }
 
   // Who the conversation was with, for the list. A lead is the only time we
@@ -818,23 +810,15 @@ function boot() {
 
   function renderChats() {
     const items = visibleChats();
-    const total = state.chats.length;
-    const leads = state.chats.filter((c) => c.captured_lead).length;
-    const bots = state.chats.filter((c) => c.suspected_bot).length;
-    $("chatCount").textContent =
-      total === 0
-        ? "No conversations yet."
-        : total +
-          " conversations · " +
-          leads +
-          " produced a lead" +
-          (bots ? " · " + bots + " suspected bot" : "");
+    // Hidden chats stay out of the headline totals. chatCountText still
+    // mentions how many are hidden, so the filter is discoverable.
+    $("chatCount").textContent = chatCountText(state.chats);
 
     const rows = $("chatRows");
     if (!items.length) {
       rows.innerHTML = "";
       show($("chatEmpty"));
-      $("chatEmpty").textContent = total
+      $("chatEmpty").textContent = state.chats.length
         ? "Nothing matches those filters."
         : "No conversations yet.";
       return;
@@ -902,6 +886,10 @@ function boot() {
     // Lead fields live on the conversation index rather than the turns, so
     // match them here too — otherwise searching someone's firm name finds
     // nothing even though their lead is right there.
+    //
+    // A match on a hidden session is kept in the set. conversationVisible
+    // drops it unless the Hidden filter is selected, so search does not
+    // put a hidden chat back on the default list.
     const ql = q.toLowerCase();
     state.chats.forEach((c) => {
       const hay = [c.lead_name, c.lead_email, c.lead_firm, c.lead_summary]
@@ -1001,6 +989,42 @@ function boot() {
     );
   }
 
+  function drawerStatus(convo) {
+    const bits = [];
+    if (convo && convo.hidden === true) {
+      bits.push(
+        '<p class="adm-note info">Hidden from the default list. The transcript and lead are still here.</p>',
+      );
+    }
+    // These are labels, not a hide. A suspected-bot or turn-cap chat stays
+    // on the default list until an editor hides it by hand.
+    if (convo && convo.suspected_bot) {
+      bits.push(
+        '<p class="adm-note error">Suspected bot — repeated messages, or turns too fast to be someone reading.</p>',
+      );
+    } else if (convo && convo.hit_turn_cap) {
+      bits.push(
+        '<p class="adm-note info">Ended at the turn cap. The visitor can still ask the team to make contact.</p>',
+      );
+    }
+    return bits.join("");
+  }
+
+  function syncHideButton(convo) {
+    const btn = $("chatHideBtn");
+    const hidden = !!(convo && convo.hidden === true);
+    btn.textContent = hideButtonLabel(hidden ? true : false);
+    btn.title = hidden
+      ? "Show this conversation on the default list again."
+      : "Hide from the list. The transcript, lead, and cost stay.";
+    btn.setAttribute("aria-pressed", hidden ? "true" : "false");
+  }
+
+  function paintDrawerSummary(convo) {
+    syncHideButton(convo);
+    $("chatLeadCard").innerHTML = drawerStatus(convo) + leadCard(convo);
+  }
+
   async function openChat(sessionId) {
     const convo = state.chats.find((c) => c.session_id === sessionId);
     state.openChat = sessionId;
@@ -1010,12 +1034,8 @@ function boot() {
       fmtDate(convo && convo.started_at) +
       (convo ? " · " + fmtUsd(convo.est_cost_usd) : "");
     $("chatDrawerNote").textContent = "";
-    $("chatLeadCard").innerHTML =
-      (convo && convo.suspected_bot
-        ? '<p class="adm-note error">Suspected bot — repeated messages, or turns too fast to be someone reading.</p>'
-        : convo && convo.hit_turn_cap
-          ? '<p class="adm-note info">Ended at the turn cap. The visitor can still ask the team to make contact.</p>'
-          : "") + leadCard(convo);
+    $("chatDrawerNote").className = "adm-note";
+    paintDrawerSummary(convo);
     $("chatThread").innerHTML = '<p class="adm-note info">Loading…</p>';
     show($("chatScrim"));
     show($("chatDrawer"));
@@ -1123,6 +1143,41 @@ function boot() {
     } finally {
       btn.disabled = false;
       btn.textContent = "Sync actual";
+    }
+  });
+
+  $("chatHideBtn").addEventListener("click", async () => {
+    if (!state.openChat) return;
+    const convo = state.chats.find((c) => c.session_id === state.openChat);
+    const next = !(convo && convo.hidden === true);
+    const btn = $("chatHideBtn");
+    btn.disabled = true;
+
+    try {
+      // The flag lives in chat_conversation_hides, not on the transcript.
+      // is_editor() is checked inside the function.
+      const { error } = await sb.rpc("chat_set_conversation_hidden", {
+        p_session_id: state.openChat,
+        p_hidden: next,
+      });
+      if (error) {
+        note($("chatDrawerNote"), error.message, "error");
+        return;
+      }
+
+      const shown = convo || { session_id: state.openChat };
+      shown.hidden = next;
+      paintDrawerSummary(shown);
+      renderChats();
+      note(
+        $("chatDrawerNote"),
+        next
+          ? "Hidden from the default list. Nothing was deleted."
+          : "Back on the default list.",
+        "info",
+      );
+    } finally {
+      btn.disabled = false;
     }
   });
 

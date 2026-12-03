@@ -177,6 +177,7 @@
           <option value="support">Routed to support</option>
           <option value="bot">Suspected bot</option>
           <option value="capped">Hit turn cap</option>
+          <option value="hidden">Hidden</option>
         </select>
       </div>
 
@@ -212,6 +213,8 @@
   </div>
 
   <div class="adm-drawer-foot">
+    <button class="btn-sm" id="chatHideBtn" type="button" aria-pressed="false"
+            title="Hide from the list. The transcript, lead, and cost stay.">Hide from list</button>
     <button class="btn-sm danger" id="chatDeleteBtn">Delete conversation</button>
     <div class="spacer"></div>
     <span id="chatDrawerNote" class="adm-note"></span>
