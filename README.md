@@ -122,10 +122,16 @@ you apply changes.
 | 3 | `supabase/add-unsubscribe.sql` | Unsubscribe handling |
 | 4 | `supabase/add-chat-leads.sql` | Leads captured by the assistant |
 | 5 | `supabase/add-chat-quota.sql` | Rate limits and the daily spend ceiling. Re-run after pulling abuse-limit changes so per-session burst and conversations-per-day exist |
-| 6 | `supabase/add-chat-transcripts.sql` | Conversation log and the admin review views. Re-run so `suspected_bot` is on the conversation index |
-| 7 | `supabase/add-chat-costs.sql` | Cost estimates and reconciliation. Re-run after the transcripts file so the admin view picks up `suspected_bot` and the corrected cache warning |
+| 6 | `supabase/add-chat-transcripts.sql` | Conversation log and the admin review views. Re-run so `suspected_bot` and `hidden` are on the conversation index |
+| 7 | `supabase/add-chat-costs.sql` | Cost estimates and reconciliation. Re-run after the transcripts file so the admin view picks up new conversation columns and the corrected cache warning |
+| 8 | `supabase/add-chat-hidden.sql` | Hide a conversation from the admin list without deleting it. On a database that already has steps 6 and 7, this is the only file you need to run: it creates the hide table, replaces the conversation view, and recreates `chat_conversations_with_cost` |
 
 The remaining `supabase/*.sql` files are one-off content imports, not setup.
+
+Hiding a chat does not delete the transcript, the lead, or the cost. The
+default Chats list omits hidden conversations. The **Hidden** filter shows
+them again, and Unhide puts one back. Suspected-bot and turn-cap chats are
+not hidden unless an editor does it.
 
 ### Granting someone admin access
 
