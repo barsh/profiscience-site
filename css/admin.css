@@ -363,6 +363,7 @@ a.chat-mailto:hover { text-decoration: underline; }
   align-items: center;
 }
 .adm-drawer-foot .spacer { margin-left: auto; }
+#chatDrawer .adm-drawer-foot { flex-wrap: wrap; }
 
 .adm-grid-2 {
   display: grid;

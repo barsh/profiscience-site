@@ -182,6 +182,48 @@ create or replace view public.chat_cache_health
   order by 1 desc;
 
 -- ---------------------------------------------------------
+-- Hide flag. One row per conversation an editor has taken off the
+-- default admin list. Nothing is written onto chat_transcripts — that
+-- table has no UPDATE policy on purpose, and a hide must not become an
+-- edit of what was said.
+--
+-- No row means the conversation is listed. Suspected-bot and turn-cap
+-- sessions are not written here; those remain labels on the view below.
+--
+-- The RPC that inserts and deletes these rows lives in
+-- add-chat-hidden.sql (security definer, is_editor()). That file is what
+-- you run on a database that already has this view: it also recreates
+-- chat_conversations_with_cost so the new `hidden` column is visible to
+-- the admin. Creating the table here lets this view be re-run safely.
+-- ---------------------------------------------------------
+create table if not exists public.chat_conversation_hides (
+  session_id  text primary key,
+  hidden_at   timestamptz not null default now(),
+  -- Email from the editor's JWT, when there is one. Null from a context
+  -- that has no request JWT. Not an identity key.
+  hidden_by   text
+);
+
+alter table public.chat_conversation_hides enable row level security;
+
+drop policy if exists "editors read hidden conversations" on public.chat_conversation_hides;
+create policy "editors read hidden conversations"
+  on public.chat_conversation_hides for select
+  to authenticated
+  using (public.is_editor());
+
+-- No insert, update, or delete policy, and no write grant. Editors read
+-- the rows through the conversation view; they change them only through
+-- chat_set_conversation_hidden.
+--
+-- anon keeps SELECT. chat_conversations is security_invoker, so a query
+-- from the public API role has to be allowed to touch this table or the
+-- whole view errors with permission denied. RLS still returns no rows
+-- to anon — there is no policy for that role — so a visitor learns nothing.
+revoke all on table public.chat_conversation_hides from public, anon, authenticated;
+grant select on table public.chat_conversation_hides to anon, authenticated;
+
+-- ---------------------------------------------------------
 -- Conversation index — what the admin Chats tab lists.
 --
 -- One row per conversation rather than per exchange, because a reviewer
@@ -197,14 +239,19 @@ create or replace view public.chat_cache_health
 -- LEFT JOIN, not INNER: most conversations never produce a lead, and
 -- those are exactly the ones worth reading.
 --
--- The two flags are appended at the end on purpose: CREATE OR REPLACE
--- VIEW can add columns there and nowhere else.
+-- Flags are appended at the end on purpose: CREATE OR REPLACE VIEW can
+-- add columns there and nowhere else.
 --   suspected_bot — repeated or impossibly fast messages (abuse_repeat,
 --                   abuse_fast). A long genuine conversation is not this.
 --   hit_turn_cap  — the session used its message allowance (abuse_turn_cap).
+--   hidden        — an editor hid this conversation. A row in
+--                   chat_conversation_hides. Not implied by the two flags
+--                   above, and not a reason those flags write a hide row.
 -- Re-run add-chat-costs.sql after this file so chat_conversations_with_cost,
 -- which the admin actually selects, picks the new columns up. A view's
--- `c.*` is frozen at the time that view was created.
+-- `c.*` is frozen at the time that view was created. add-chat-hidden.sql
+-- does that recreate itself; keep the view below identical to the one in
+-- that file.
 -- ---------------------------------------------------------
 create or replace view public.chat_conversations
   with (security_invoker = true) as
@@ -230,7 +277,8 @@ create or replace view public.chat_conversations
     l.pipedrive_synced,
     t.suspected_bot,
     t.hit_turn_cap,
-    l.source                                                 as lead_source
+    l.source                                                 as lead_source,
+    (h.session_id is not null)                               as hidden
   from (
     select
       session_id,
@@ -261,6 +309,8 @@ create or replace view public.chat_conversations
     order by l.created_at desc
     limit 1
   ) l on true
+  left join public.chat_conversation_hides h
+    on h.session_id = t.session_id
   order by t.last_at desc;
 
 -- ---------------------------------------------------------
@@ -292,6 +342,10 @@ begin
   -- The lead is part of the conversation, not a separate record to keep.
   -- A test chat that produced a test lead should leave nothing behind.
   delete from public.chat_leads where session_id = p_session_id;
+
+  -- The hide flag is not a transcript. Drop it too, so a deleted
+  -- session does not leave a row that would hide a later reuse of the id.
+  delete from public.chat_conversation_hides where session_id = p_session_id;
 
   return v_deleted;
 end $$;

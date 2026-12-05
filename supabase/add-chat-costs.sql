@@ -149,10 +149,12 @@ create or replace view public.chat_conversation_costs
 -- add-chat-transcripts.sql with its cost attached.
 -- ---------------------------------------------------------
 -- Dropped and recreated, not replaced. chat_conversations may have grown
--- a column (suspected_bot) since this view was first created, and
--- PostgreSQL freezes `c.*` at creation time. CREATE OR REPLACE would
+-- a column (suspected_bot, then hidden) since this view was first created,
+-- and PostgreSQL freezes `c.*` at creation time. CREATE OR REPLACE would
 -- also reject the new column because it lands before est_cost_usd
 -- rather than at the end of this view's existing column list.
+-- add-chat-hidden.sql drops and recreates this same view after it appends
+-- `hidden`. Re-running this file afterwards is safe.
 drop view if exists public.chat_conversations_with_cost;
 create view public.chat_conversations_with_cost
   with (security_invoker = true) as
@@ -179,7 +181,9 @@ grant select on public.chat_conversations_with_cost to authenticated, service_ro
 --
 -- Run this file AFTER add-chat-transcripts.sql. The admin reads
 -- chat_conversations_with_cost, and that view's column list is fixed
--- when it is created — it will not grow suspected_bot on its own.
+-- when it is created — it will not grow suspected_bot or hidden on its
+-- own. On a database that already has this view, add-chat-hidden.sql
+-- recreates it; you do not have to run this file first.
 -- ---------------------------------------------------------
 create or replace view public.chat_costs_monthly
   with (security_invoker = true) as
